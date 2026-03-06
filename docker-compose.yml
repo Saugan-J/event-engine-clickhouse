@@ -1,0 +1,71 @@
+# event-engine-clickhouse — standalone
+# Provides ClickHouse for analytics storage.
+#
+# Prerequisites:
+#   docker network create event-engine-net
+#
+# Start:
+#   docker compose up -d
+#
+# Verify:
+#   docker exec ee-clickhouse clickhouse-client --query "SHOW DATABASES"
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.1-alpine
+    container_name: ee-clickhouse
+    hostname: clickhouse
+    ports:
+      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
+    environment:
+      CLICKHOUSE_DB: event_engine
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ""
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - clickhouse_logs:/var/log/clickhouse-server
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - event-engine-net
+
+  clickhouse-init:
+    image: clickhouse/clickhouse-server:24.1-alpine
+    container_name: ee-clickhouse-init
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    volumes:
+      - ./migrations:/migrations:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      "
+      echo '=== Running ClickHouse migrations ==='
+      for f in $$(ls /migrations/*.sql 2>/dev/null | sort); do
+        echo \"  -> $$(basename $$f)\"
+        clickhouse-client --host clickhouse --multiquery < \"$$f\" 2>&1 || echo \"  [WARN] $$(basename $$f) had errors (idempotent, continuing)\"
+      done
+      echo '=== Migrations complete ==='
+      clickhouse-client --host clickhouse --query 'SHOW TABLES FROM events'
+      "
+    restart: "no"
+    networks:
+      - event-engine-net
+
+volumes:
+  clickhouse_data:
+  clickhouse_logs:
+
+networks:
+  event-engine-net:
+    external: true
